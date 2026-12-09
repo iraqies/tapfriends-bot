@@ -15,6 +15,17 @@ android {
         versionName = "1.1"
     }
 
+    // One committed keystore so every CI build can upgrade the previous one
+    // (runner-generated debug keystores differ per build -> UPDATE_INCOMPATIBLE)
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("../tapfriends-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
