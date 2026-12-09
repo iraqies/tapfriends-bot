@@ -63,6 +63,12 @@ class BotService : Service() {
     private var bombsSeen = 0
     private var skullsSeen = 0
 
+    // per-hole appearance-episode state (animation-safe tapping)
+    private val episodeStart = LongArray(9)       // 0 = no object visible
+    private val hazardSticky = BooleanArray(9)    // hazard seen this episode → never tap
+    private val stableCount = IntArray(9)         // consecutive frames with no size change
+    private val prevArea = DoubleArray(9) { Double.NaN }
+
     @Volatile private var activeSinceMs = 0L
     @Volatile private var running = false
 
@@ -265,16 +271,50 @@ class BotService : Service() {
         for (i in 0 until 9) {
             val hole = c.holes[i]
             val res = BotCore.classify(px, packedStride, w, h, hole, refArr[i], bomb, skull)
+
+            if (res.action == BotCore.Action.EMPTY) {
+                // object gone: reset per-episode state
+                episodeStart[i] = 0L
+                hazardSticky[i] = false
+                stableCount[i] = 0
+                prevArea[i] = Double.NaN
+                continue
+            }
+
+            if (episodeStart[i] == 0L) {
+                // first frame of a new appearance
+                episodeStart[i] = now
+                stableCount[i] = 0
+                prevArea[i] = res.objArea
+            } else {
+                // stability gate: an object that is still animating (emerging /
+                // sinking / being hit) changes size frame-to-frame. Only act on
+                // objects whose silhouette has stopped changing — that is also
+                // when bomb/skull sprites match their templates reliably.
+                val delta = kotlin.math.abs(res.objArea - prevArea[i])
+                prevArea[i] = res.objArea
+                stableCount[i] = if (delta < STABLE_AREA_DELTA) stableCount[i] + 1 else 0
+            }
+
             when (res.action) {
                 BotCore.Action.BOMB -> {
-                    bombsSeen++
-                    statusLine = "Bomb avoided ($bombsSeen)"
+                    if (!hazardSticky[i]) {
+                        hazardSticky[i] = true
+                        bombsSeen++
+                        statusLine = "Bomb avoided ($bombsSeen)"
+                    }
                 }
                 BotCore.Action.SKULL -> {
-                    skullsSeen++
-                    statusLine = "Skull avoided ($skullsSeen)"
+                    if (!hazardSticky[i]) {
+                        hazardSticky[i] = true
+                        skullsSeen++
+                        statusLine = "Skull avoided ($skullsSeen)"
+                    }
                 }
                 BotCore.Action.TARGET -> {
+                    val stable = stableCount[i] >= STABLE_FRAMES_MIN &&
+                            now - episodeStart[i] >= EMERGE_DELAY_MS
+                    if (hazardSticky[i] || !stable) continue
                     if (now - lastTapAt[i] < TAP_COOLDOWN_MS) continue
                     lastTapAt[i] = now
                     // frame size == virtual display size, so 1:1 coordinates
@@ -415,5 +455,8 @@ class BotService : Service() {
         private const val NOTIF_ID = 1
         private const val TAP_COOLDOWN_MS = 500L
         private const val ROUND_MS = 60_000L
+        private const val EMERGE_DELAY_MS = 200L   // never tap in the first 200 ms
+        private const val STABLE_FRAMES_MIN = 2    // size must be static for 2+ frames
+        private const val STABLE_AREA_DELTA = 0.05 // object-area change considered "moving"
     }
 }
