@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TapFriends Bot</string>
+    <string name="accessibility_label">TapFriends Bot Tapper</string>
+    <string name="accessibility_description">Allows the TapFriends Bot to tap game targets on your behalf. Only used while a bot session is active.</string>
+</resources>
