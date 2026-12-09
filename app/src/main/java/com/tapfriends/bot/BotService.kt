@@ -403,7 +403,7 @@ class BotService : Service() {
     private fun loadTemplate(name: String): BotCore.Template {
         val rgb = assets.open("$name.tpl").readBytes()
         val mask = assets.open("$name.mask").readBytes()
-        val f = FloatArray(rgb.size) { rgb[it].toInt() and 0xFF }
+        val f = FloatArray(rgb.size) { (rgb[it].toInt() and 0xFF).toFloat() }
         val m = BooleanArray(mask.size) { mask[it] != 0.toByte() }
         return BotCore.Template(f, m)
     }
