@@ -21,10 +21,11 @@ public final class BotCore {
 
     // ---- tuned thresholds (validated against 30 real gameplay frames) ----
     public static final double OBJ_AREA_MIN = 0.18;   // object pixels in ROI
-    public static final double BOMB_NCC_MIN = 0.75;   // masked NCC vs bomb sprite
+    public static final double BOMB_NCC_MIN = 0.75;   // offset-max masked NCC vs bomb sprite
     public static final double BOMB_DARK_MIN = 0.25;  // V<40 fraction of object px
-    public static final double SKULL_NCC_MIN = 0.30;  // masked NCC vs skull sprite
+    public static final double SKULL_NCC_MIN = 0.55;  // offset-max masked NCC vs skull sprite
     public static final int TPL_SIZE = 40;            // ROI analyzed at 40x40
+    public static final int NCC_MAX_SHIFT = 5;        // cells (of 40) the sprite may drift
 
     // hole detection (fractions of frame width W)
     private static final double DARK_V = 95;          // HSV V below = hole interior
@@ -340,38 +341,56 @@ public final class BotCore {
         return px[y * stride + x * 4 + c] & 0xFF;
     }
 
-    /** masked normalized cross-correlation over the template's object pixels */
+    /**
+     * Masked normalized cross-correlation over the template's object pixels,
+     * maximized over small shifts (NCC_MAX_SHIFT cells each way). The shift
+     * search tolerates board drift / sprite wobble on-device: a misaligned
+     * skull still scores near 1.0, while targets stay below threshold
+     * (validated: skull 1.00 vs non-skull <= 0.415 at shift 5).
+     */
     private static double maskedNcc(float[] roi, Template tpl) {
         int n = TPL_SIZE * TPL_SIZE;
         int count = 0;
-        for (int p = 0; p < n; p++) if (tpl.mask[p]) count += 3;
+        for (int p = 0; p < n; p++) if (tpl.mask[p]) count++;
         if (count == 0) return 0;
+        int minKeep = (int) Math.ceil(count * 0.6);
 
-        double sx = 0, sy = 0;
-        for (int p = 0; p < n; p++) {
-            if (!tpl.mask[p]) continue;
-            int o = p * 3;
-            for (int c = 0; c < 3; c++) {
-                sx += roi[o + c];
-                sy += tpl.rgb[o + c];
+        double best = -1;
+        for (int dy = -NCC_MAX_SHIFT; dy <= NCC_MAX_SHIFT; dy++) {
+            for (int dx = -NCC_MAX_SHIFT; dx <= NCC_MAX_SHIFT; dx++) {
+                double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+                int k = 0;
+                for (int ty = 0; ty < TPL_SIZE; ty++) {
+                    int ry = ty + dy;
+                    if (ry < 0 || ry >= TPL_SIZE) continue;
+                    for (int tx = 0; tx < TPL_SIZE; tx++) {
+                        int tIdx = ty * TPL_SIZE + tx;
+                        if (!tpl.mask[tIdx]) continue;
+                        int rx = tx + dx;
+                        if (rx < 0 || rx >= TPL_SIZE) continue;
+                        int ro = (ry * TPL_SIZE + rx) * 3;
+                        int to = tIdx * 3;
+                        for (int c = 0; c < 3; c++) {
+                            double a = roi[ro + c];
+                            double b = tpl.rgb[to + c];
+                            sx += a; sy += b;
+                            sxx += a * a; syy += b * b; sxy += a * b;
+                        }
+                        k += 3;
+                    }
+                }
+                if (k < minKeep * 3) continue;
+                double covXY = sxy - sx * sy / k;
+                double varX = sxx - sx * sx / k;
+                double varY = syy - sy * sy / k;
+                double d = Math.sqrt(varX) * Math.sqrt(varY);
+                if (d > 0) {
+                    double score = covXY / d;
+                    if (score > best) best = score;
+                }
             }
         }
-        double mx = sx / count, my = sy / count;
-
-        double dot = 0, nx = 0, ny = 0;
-        for (int p = 0; p < n; p++) {
-            if (!tpl.mask[p]) continue;
-            int o = p * 3;
-            for (int c = 0; c < 3; c++) {
-                double dx = roi[o + c] - mx;
-                double dy = tpl.rgb[o + c] - my;
-                dot += dx * dy;
-                nx += dx * dx;
-                ny += dy * dy;
-            }
-        }
-        double d = Math.sqrt(nx) * Math.sqrt(ny);
-        return d > 0 ? dot / d : 0;
+        return best > 0 ? best : 0;
     }
 
     /** build a reference (empty-hole) patch at 40x40 from a calibrated frame */

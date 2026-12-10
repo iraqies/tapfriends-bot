@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -25,7 +26,10 @@ import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.TextView
 import com.tapfriends.bot.core.BotCore
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.util.Locale
 
 /**
  * Foreground service: captures the screen (MediaProjection), runs BotCore
@@ -323,6 +327,7 @@ class BotService : Service() {
                     if (TapAccessibilityService.tapAt(tx, ty)) {
                         taps++
                         statusLine = "Playing — taps $taps"
+                        saveTapImage(px, packedStride, w, h, hole, i, res)
                     } else {
                         statusLine = "Enable the accessibility service!"
                     }
@@ -438,6 +443,55 @@ class BotService : Service() {
         analysisThread?.quitSafely()
         overlayView?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
         super.onDestroy()
+    }
+
+    /**
+     * Diagnostic: save the ROI of every tapped hole (with scores in the
+     * filename) so a mis-tap can be pulled off the device and inspected:
+     *   adb shell run-as com.tapfriends.bot ls files/taps
+     */
+    private fun saveTapImage(
+        px: ByteArray, stride: Int, w: Int, h: Int,
+        hole: BotCore.Hole, index: Int, res: BotCore.Result
+    ) {
+        try {
+            val dir = File(filesDir, "taps").apply { mkdirs() }
+            val roiR = maxOf(24, Math.round(62.0 * w / 720.0).toInt())
+            val cx = hole.cx
+            val cy = hole.cy + BotCore.objectDy(w)
+            val x0 = maxOf(0, cx - roiR)
+            val y0 = maxOf(0, cy - roiR)
+            val x1 = minOf(w, cx + roiR)
+            val y1 = minOf(h, cy + roiR)
+            val bw = x1 - x0
+            val bh = y1 - y0
+            if (bw <= 0 || bh <= 0) return
+            val pixels = IntArray(bw * bh)
+            for (y in 0 until bh) {
+                for (x in 0 until bw) {
+                    val off = (y0 + y) * stride + (x0 + x) * 4
+                    pixels[y * bw + x] = 0xFF000000.toInt() or
+                            ((px[off].toInt() and 0xFF) shl 16) or
+                            ((px[off + 1].toInt() and 0xFF) shl 8) or
+                            (px[off + 2].toInt() and 0xFF)
+                }
+            }
+            val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            bmp.setPixels(pixels, 0, bw, 0, 0, bw, bh)
+            val name = String.format(
+                Locale.US, "tap_%03d_h%d_a%02d_b%02d_s%02d.png",
+                taps, index,
+                (res.objArea * 100).toInt(),
+                (res.bombScore * 100).toInt(),
+                (res.skullScore * 100).toInt()
+            )
+            FileOutputStream(File(dir, name)).use {
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            bmp.recycle()
+        } catch (_: Exception) {
+            // diagnostics are best-effort; never break the bot over them
+        }
     }
 
     private fun loadTemplate(name: String): BotCore.Template {
